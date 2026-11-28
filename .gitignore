@@ -29,6 +29,7 @@ bun.lockb
 frontend/src-tauri/
 electron/.tmp-native-target/
 native/**/target*/
+artifacts
 
 # ─────────────────────────────────────────────────────────────────────────
 #  Secrets & env
