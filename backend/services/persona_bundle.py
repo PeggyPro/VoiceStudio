@@ -1,7 +1,7 @@
 """`.ovsvoice` persona-bundle format (#29 / parity §R3 G1).
 
 A portable ZIP that packages a voice profile's identity + an optional reference
-clip + a consent attestation + an SPDX license tag + a watermarked preview.
+clip + a consent attestation + an SPDX license tag + an audio preview.
 
 This module owns the **pure, model-free** core: the format constants, SPDX
 normalization, and the manifest/consent builders. The audio preview + ZIP
@@ -110,6 +110,7 @@ def build_manifest(
             "seed": profile.get("seed"),                 # int or None (A16)
             "is_locked": bool(profile.get("is_locked")),
             "vd_states": profile.get("vd_states"),        # JSON string or None (A15) — never re-parsed
+            "design_recipe": profile.get("design_recipe"),  # original free-form Voice Design prompt
         },
         "engine": {"id": engine_id or "", "design_params": None},
         "license": {"spdx": normalize_spdx(license_spdx), "custom_text": custom_license_text or None},
@@ -163,6 +164,7 @@ def _legacy_metadata(profile: dict, omnivoice_version: str) -> dict:
         "seed": profile.get("seed"),
         "kind": profile.get("kind") or "clone",
         "vd_states": profile.get("vd_states"),
+        "design_recipe": profile.get("design_recipe"),
         "is_locked": bool(profile.get("is_locked")),
         "omnivoice_version": omnivoice_version or "",
     }
@@ -184,7 +186,7 @@ def _resolve_voice_file(filename: Optional[str]) -> Optional[str]:
 
 def _generate_preview(profile: dict, embed_fn) -> tuple[bytes, bool, float]:
     """Load the profile's source clip, downmix→mono, resample→24 kHz, trim ≤8 s,
-    watermark (forced), and return ``(wav_bytes, watermarked, duration_s)``.
+    apply the watermark preference, and return ``(wav_bytes, watermarked, duration_s)``.
 
     Source precedence is locked-over-ref (profiles.py:230). Raises
     :class:`NoPreviewSource` when neither clip is readable (A2-A5). All heavy
@@ -193,7 +195,6 @@ def _generate_preview(profile: dict, embed_fn) -> tuple[bytes, bool, float]:
     import torch  # noqa: F401  (torchaudio needs it loaded)
     import torchaudio
     from services.audio_io import _safe_torchaudio_save
-    from services.watermark import _check_available
 
     candidates = [profile.get("locked_audio_path"), profile.get("ref_audio_path")]
     wav = None
@@ -220,10 +221,10 @@ def _generate_preview(profile: dict, embed_fn) -> tuple[bytes, bool, float]:
     if wav is None or wav.numel() == 0:
         raise NoPreviewSource("no readable reference or locked audio for a preview")
 
-    # Forced watermark — bypasses the user pref but still no-ops without AudioSeal.
     fn = embed_fn or _default_embed
-    wav = fn(wav, PREVIEW_SAMPLE_RATE)
-    watermarked = bool(_check_available())  # best-effort honesty (A11)
+    marked = fn(wav, PREVIEW_SAMPLE_RATE)
+    watermarked = marked is not wav
+    wav = marked
 
     duration_s = round(wav.shape[-1] / PREVIEW_SAMPLE_RATE, 3)
     buf = io.BytesIO()
@@ -253,7 +254,7 @@ def build_persona_bundle(
 ) -> bytes:
     """Assemble a ``.ovsvoice`` ZIP in memory and return its bytes.
 
-    Always writes a watermarked ``preview.wav`` + ``manifest.json`` +
+    Always writes a ``preview.wav`` + ``manifest.json`` +
     (legacy-shaped) ``metadata.json``. Writes ``consent.json`` when there's
     something to attest, the raw ``ref_audio``/``locked_audio`` members unless
     ``include_reference=False`` (privacy / preview-only, A12), and
@@ -392,6 +393,7 @@ def parse_persona_bundle(content: bytes) -> ParsedPersona:
                 "seed": legacy.get("seed"),
                 "is_locked": bool(legacy.get("is_locked")),
                 "vd_states": legacy.get("vd_states"),
+                "design_recipe": legacy.get("design_recipe"),
             },
             "license": {"spdx": DEFAULT_LICENSE, "custom_text": None},
             "tags": [],

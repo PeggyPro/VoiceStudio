@@ -145,11 +145,14 @@ def test_speech_long_dense_input_uses_ordered_chunks(client, engine):
 
     client.audio.speech.create(
         model="tts-1", voice="alloy", input=text, response_format="wav",
+        extra_body={"seed": 0},
     )
 
     assert [call_text for call_text, _ in engine.calls] == expected
     assert len(engine.calls) == len(expected) >= 2
     assert all(len(call_text) <= 320 for call_text, _ in engine.calls)
+    assert [kw["seed"] for _, kw in engine.calls] == list(range(len(expected)))
+    assert all("duration" not in kw for _, kw in engine.calls)
 
 
 def test_wav_keeps_engine_rate(client, engine):
@@ -500,7 +503,8 @@ def test_isolated_sidecar_validates_request_options(monkeypatch):
     monkeypatch.setattr(sidecar, "_get_model", lambda: _Model())
     sidecar._transcribe("/a.wav", False, {}, {"language": "de", "initial_prompt": "p",
                                              "temperature": 0.2, "task": "translate"})
-    assert calls[-1] == {"word_timestamps": False, "language": "de", "initial_prompt": "p",
+    assert calls[-1] == {"word_timestamps": False, "condition_on_previous_text": False,
+                         "language": "de", "initial_prompt": "p",
                          "temperature": 0.2, "task": "translate"}
     for bad in ({"task": "summarise"}, {"temperature": 3}, {"beam_size": 5}, {"language": ""}):
         with pytest.raises(ValueError):

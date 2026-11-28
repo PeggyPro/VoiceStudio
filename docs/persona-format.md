@@ -2,7 +2,7 @@
 
 A **`.ovsvoice`** file is a portable voice persona: a single ZIP that packages a
 voice profile's identity, an optional reference clip, a consent attestation, an
-SPDX license tag, and a **watermarked preview**. You can export one from any
+SPDX license tag, and an **audio preview**. You can export one from any
 voice and import it back into another VoiceStudio install — fully local, no
 account, no upload to anyone.
 
@@ -16,13 +16,13 @@ It supersedes the older `.omnivoice` share bundle. VoiceStudio still imports
 - The **"Include voice clip"** checkbox controls privacy:
   - **On (default):** the bundle carries your raw reference/locked audio, so the
     imported persona clones with full fidelity.
-  - **Off:** a **preview-only** bundle — only the watermarked preview travels, no
+  - **Off:** a **preview-only** bundle — only the preview travels, no
     raw recording of your voice leaves the machine. The imported persona is still
     usable (the preview becomes its reference clip).
-- A short **preview** is always generated and, when AudioSeal is installed,
-  **watermarked** so the audio can be attributed back to VoiceStudio. Behaviour is
-  identical on macOS, Windows, and Linux; without AudioSeal the preview is still
-  written, just flagged un-watermarked.
+- VoiceStudio always exports a short **preview**. When invisible watermarking is
+  enabled and AudioSeal successfully embeds the mark, the manifest records
+  `preview.watermarked: true`. Otherwise the exported preview is unmarked and
+  the field is `false`.
 - The file downloads as `<voice name>.ovsvoice`.
 
 ## Import
@@ -48,7 +48,7 @@ afterwards.
 |--------|---------|----------|
 | `manifest.json` | format + schema version, persona identity, engine/design params, license, tags, preview metadata | required |
 | `metadata.json` | legacy-shaped copy so older VoiceStudio can still read the ref audio | always written |
-| `preview.wav` | watermarked preview (24 kHz mono) | required |
+| `preview.wav` | preview (24 kHz mono) | required |
 | `consent.json` | attestation: method, statement text, verified flag, timestamp | optional |
 | `ref_audio.*` / `locked_audio.*` | the reference / locked clip | omitted when "Include voice clip" is off |
 | `consent_audio.*` | the recorded consent statement | optional |

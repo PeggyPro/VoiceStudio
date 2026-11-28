@@ -38,7 +38,7 @@ const engines: EnginesResponse = {
   tts: {
     active: 'ready-tts',
     backends: [
-      { id: 'ready-tts', display_name: 'Ready TTS', available: true, reason: null },
+      { id: 'ready-tts', display_name: 'Ready TTS', available: true, reason: null, hint: 'Voice synthesis' },
       { id: 'other-tts', display_name: 'Other TTS', available: true, reason: null },
     ],
   },
@@ -214,14 +214,14 @@ it('keeps cached engine rows and model-library search mounted during a refresh e
   await advance();
   const row = screen.getByRole('heading', { name: 'Ready TTS' });
   const search = screen.getByRole('searchbox');
-  fireEvent.change(search, { target: { value: 'Voice model' } });
+  fireEvent.change(search, { target: { value: 'Voice' } });
   getEngines.mockImplementationOnce(async () => gatewayError());
   await act(() => client.invalidateQueries({ queryKey: queryKeys.engines }));
 
   expect(screen.getByRole('heading', { name: 'Ready TTS' })).toBe(row);
   expect(screen.getByRole('heading', { name: 'Voice model' })).toBeVisible();
   expect(screen.getByRole('searchbox')).toBe(search);
-  expect(search).toHaveValue('Voice model');
+  expect(search).toHaveValue('Voice');
   const alert = screen.getByRole('alert');
   expect(alert).toHaveTextContent('Could not load engines. Try again.');
   fireEvent.click(within(alert).getByRole('button', { name: en.backend.retry }));
@@ -230,7 +230,7 @@ it('keeps cached engine rows and model-library search mounted during a refresh e
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'Ready TTS' })).toBe(row);
   expect(screen.getByRole('searchbox')).toBe(search);
-  expect(search).toHaveValue('Voice model');
+  expect(search).toHaveValue('Voice');
   expect(getEngines).toHaveBeenCalledTimes(3);
   expect(selectEngine).not.toHaveBeenCalled();
 });

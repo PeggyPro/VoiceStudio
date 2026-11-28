@@ -90,7 +90,7 @@ def test_native_selection_persists_applies_and_survives_env_restore(selection, t
     assert saved["env." + _ENV] == _REPO
     assert saved["asr_backend"] == "pytorch-whisper"
     assert os.environ[_ENV] == _REPO
-    assert selection.ab.PyTorchWhisperBackend._model_name() == _REPO
+    assert selection.ab.PyTorchWhisperBackend()._model_name == _REPO
     assert selection.ab._offline_asr_repo("pytorch-whisper") == _REPO
     assert selection.client.get("/engines/asr").json()["active_model"] == _REPO
 
@@ -189,6 +189,30 @@ def test_new_selection_releases_cached_native_and_tts_asr_pipelines(selection, t
     assert tts._asr_pipe is None
 
 
+def test_switch_waits_for_reference_transcription(selection, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from omnivoice.models import omnivoice as ov
+    from services import model_manager
+
+    _snapshot(tmp_path / "empty-hub")
+    resident = ov.OmniVoice.__new__(ov.OmniVoice)
+    resident._asr_pipe = object()
+    entered = []
+
+    @contextmanager
+    def active_reference_lock(model):
+        assert model is resident
+        assert model._asr_pipe is not None
+        entered.append(True)
+        yield
+        assert model._asr_pipe is None
+
+    monkeypatch.setattr(ov, "_reference_asr_lock", active_reference_lock)
+    monkeypatch.setattr(model_manager, "model", resident)
+    assert _select(selection).status_code == 200
+    assert entered == [True]
+
+
 def test_complete_sharded_native_model_can_be_selected(selection, tmp_path):
     _snapshot(tmp_path / "empty-hub", sharded=True)
     response = _select(selection)
@@ -221,7 +245,7 @@ def test_legacy_bin_weights_and_vocab_tokenizer_remain_supported(selection, tmp_
 def test_custom_external_override_still_wins_over_saved_pick(selection, monkeypatch, configured):
     selection.prefs.set_("env." + _ENV, _REPO)
     monkeypatch.setenv(_ENV, configured)
-    assert selection.ab.PyTorchWhisperBackend._model_name() == configured
+    assert selection.ab.PyTorchWhisperBackend()._model_name == configured
     assert selection.ab._offline_asr_repo("pytorch-whisper") == configured
 
 

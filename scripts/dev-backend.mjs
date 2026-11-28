@@ -297,6 +297,7 @@ export function createBackendSupervisor({
         reloadKillForced = killBackend(child, "SIGTERM") === "taskkill";
       } catch {
         reloadRequested = false;
+        reloadKillForced = false;
       } finally {
         reloadKillPending = false;
         const finishExit = afterReloadKill;

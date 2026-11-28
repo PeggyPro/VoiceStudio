@@ -20,6 +20,11 @@ vi.mock('react-i18next', () => ({
 }));
 import { ModelLibrary, PerformanceModelPacks, SystemRecommendations } from './model-library';
 import { modelFamilies } from './model-family';
+import { ModelLicenseFilter } from './model-list/model-license-filter';
+import { DictationList } from './model-list/dictation-list';
+import { TranslationSettings } from './translation-settings';
+import { EngineFamilyList } from './model-list/engine-family-list';
+import { DiarisationSettings } from './model-list/diarisation-list';
 import { performancePackRepos } from './performance-model-packs';
 import type { CatalogueModel } from './model-catalogue-query';
 import type { ModelLicenseInfo } from './model-license-contract';
@@ -111,7 +116,7 @@ it('prioritizes required and curated models across families, with optional downl
   const invalidate = vi.spyOn(client, 'invalidateQueries');
   render(
     <QueryClientProvider client={client}>
-      <ModelLibrary setup />
+      <ModelLibrary />
     </QueryClientProvider>,
   );
   const required = await screen.findByText('Required');
@@ -143,162 +148,115 @@ it('prioritizes required and curated models across families, with optional downl
   );
 });
 
-it('names each model in the compact setup pack, even two of the same family', async () => {
+const makeBalancedCatalogue = (present: boolean) => [
+  {
+    repo_id: performancePackRepos.balanced[0],
+    label: 'Studio synthesizer',
+    role: 'TTS',
+    size_gb: 2.1,
+    installed: present,
+    supported: true,
+  },
+  {
+    repo_id: performancePackRepos.balanced[1],
+    label: 'Rapid recognizer',
+    role: 'ASR',
+    size_gb: 1.4,
+    installed: present,
+    supported: true,
+  },
+  {
+    repo_id: performancePackRepos.balanced[2],
+    label: 'Pocket listener',
+    role: 'ASR',
+    dictation_id: 'pocket',
+    size_gb: 0.3,
+    installed: present,
+    supported: true,
+  },
+  {
+    repo_id: performancePackRepos.balanced[3],
+    label: 'Desk listener',
+    role: 'ASR',
+    dictation_id: 'desk',
+    size_gb: 0.8,
+    installed: present,
+    supported: true,
+  },
+];
+
+const balancedProfile = {
+  global: 'balanced',
+  overrides: {},
+  effective: {},
+  families: [],
+  implemented_families: [],
+  targets: { tts: {} },
+  selections: { tts: { engine: 'fixture-engine', model: null } },
+};
+
+function serveBalancedPack({ installed, freeGb }: { installed: boolean; freeGb: number }) {
   mock.api.mockImplementation((path: string) => {
-    if (path === '/models') {
+    if (path === '/models')
       return Promise.resolve({
-        disk_free_gb: 100,
-        models: performancePackRepos.balanced.map((repo_id, index) => ({
-          repo_id,
-          label: `Model ${index}`,
-          role: 'ASR',
-          dictation_id: repo_id.includes('sherpa') ? `dictation-${index}` : undefined,
-          size_gb: 1,
-          installed: false,
-          supported: true,
-        })),
+        models: makeBalancedCatalogue(installed),
+        disk_free_gb: freeGb,
+        disk_headroom_gb: 10,
       });
-    }
-    if (path === '/api/settings/performance-profile') {
-      return Promise.resolve({
-        global: 'balanced',
-        overrides: {},
-        effective: {},
-        families: [],
-        implemented_families: [],
-        targets: {},
-        selections: {},
-      });
-    }
     if (path === '/models/install/status') return Promise.resolve({ jobs: [] });
-    if (path === '/setup/recommendations') {
-      return Promise.resolve({
-        device: { label: 'Linux x64' },
-        models: [],
-        download_gb_remaining: 0,
-        total_gb: 0,
-        all_installed: false,
-      });
-    }
+    if (path === '/setup/recommendations')
+      return Promise.resolve({ device: { label: 'Fixture workstation' } });
+    if (path === '/api/settings/performance-profile') return Promise.resolve(balancedProfile);
     return Promise.resolve({});
   });
+}
 
+it('keeps distinct model names visible in the compact pack summary', async () => {
+  serveBalancedPack({ installed: false, freeGb: 40 });
   render(
     <QueryClientProvider client={new QueryClient()}>
       <PerformanceModelPacks compact />
     </QueryClientProvider>,
   );
-
-  const names = performancePackRepos.balanced.map((_, index) => `Model ${index}`);
-  for (const name of names) expect(await screen.findByText(name)).toBeInTheDocument();
-  // The balanced pack carries two dictation engines; the role stays visible.
-  expect(screen.getAllByText(/^engineSidebar\.dictation · /)).toHaveLength(2);
+  const labels = makeBalancedCatalogue(false).map(({ label }) => label);
+  expect(await screen.findByText(labels[0])).toBeVisible();
+  expect(labels.slice(1).every((label) => screen.getByText(label))).toBe(true);
+  expect(screen.getAllByText(/engineSidebar\.dictation/)).toHaveLength(2);
 });
 
-it('allows using an installed performance pack below the download reserve', async () => {
-  const profile = {
-    global: 'balanced',
-    overrides: {},
-    effective: {},
-    families: [],
-    implemented_families: [],
-    targets: { tts: {} },
-    selections: { tts: { engine: 'other', model: null } },
-  };
-  mock.api.mockImplementation((path: string) => {
-    if (path === '/models') {
-      return Promise.resolve({
-        disk_free_gb: 2.5,
-        models: performancePackRepos.balanced.map((repo_id) => ({
-          repo_id,
-          label: repo_id,
-          role: repo_id.includes('whisper') || repo_id.includes('sherpa') ? 'ASR' : 'TTS',
-          size_gb: 1,
-          installed: true,
-          supported: true,
-        })),
-      });
-    }
-    if (path === '/api/settings/performance-profile') return Promise.resolve(profile);
-    if (path === '/models/install/status') return Promise.resolve({ jobs: [] });
-    if (path === '/setup/recommendations') {
-      return Promise.resolve({
-        device: { label: 'Windows x64' },
-        models: [],
-        download_gb_remaining: 0,
-        total_gb: 0,
-        all_installed: true,
-      });
-    }
-    if (path.startsWith('/batch/jobs')) return Promise.resolve([]);
-    return Promise.resolve({});
-  });
-
+it('lets an already installed pack be chosen even when the disk is nearly full', async () => {
+  serveBalancedPack({ installed: true, freeGb: 0.2 });
   render(
     <QueryClientProvider client={new QueryClient()}>
       <PerformanceModelPacks />
     </QueryClientProvider>,
   );
-
-  const usePack = await screen.findByRole('button', { name: 'models.pack_use' });
-  expect(usePack).toBeEnabled();
+  const choose = await screen.findByRole('button', { name: /models\.pack_use/ });
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  fireEvent.click(usePack);
-
+  expect(choose).toBeEnabled();
+  fireEvent.click(choose);
   await waitFor(() =>
-    expect(mock.api).toHaveBeenCalledWith(
-      '/api/settings/performance-profile',
-      expect.objectContaining({
-        method: 'PUT',
-        body: JSON.stringify({ tier: 'balanced', family: null }),
-      }),
-    ),
+    expect(mock.api).toHaveBeenCalledWith('/api/settings/performance-profile', {
+      method: 'PUT',
+      body: JSON.stringify({ tier: 'balanced', family: null }),
+    }),
   );
-  expect(mock.api.mock.calls.every(([path]) => path !== '/models/install')).toBe(true);
+  expect(choose).toBeEnabled();
+  expect(mock.api.mock.calls.some(([path]) => path === '/models/install')).toBe(false);
 });
 
-it('keeps the disk reserve guard when a performance pack still needs downloads', async () => {
-  mock.api.mockImplementation((path: string) => {
-    if (path === '/models') {
-      return Promise.resolve({
-        disk_free_gb: 2.5,
-        models: performancePackRepos.balanced.map((repo_id, index) => ({
-          repo_id,
-          label: repo_id,
-          role: repo_id.includes('whisper') || repo_id.includes('sherpa') ? 'ASR' : 'TTS',
-          size_gb: index === 0 ? 1 : 0,
-          installed: index !== 0,
-          supported: true,
-        })),
-      });
-    }
-    if (path === '/api/settings/performance-profile')
-      return Promise.resolve({ global: 'balanced', targets: {}, selections: {} });
-    if (path === '/models/install/status') return Promise.resolve({ jobs: [] });
-    if (path === '/setup/recommendations') {
-      return Promise.resolve({
-        device: { label: 'Windows x64' },
-        models: [],
-        download_gb_remaining: 0,
-        total_gb: 0,
-        all_installed: true,
-      });
-    }
-    if (path.startsWith('/batch/jobs')) return Promise.resolve([]);
-    return Promise.resolve({});
-  });
-
+it('disables a pack that still needs downloads when reserve space is missing', async () => {
+  serveBalancedPack({ installed: false, freeGb: 0.5 });
   render(
     <QueryClientProvider client={new QueryClient()}>
       <PerformanceModelPacks />
     </QueryClientProvider>,
   );
-
-  const installPack = await screen.findByRole('button', { name: 'models.pack_install' });
-  expect(installPack).toBeDisabled();
-  expect(screen.getByRole('alert')).toHaveTextContent('models.pack_low_disk');
-  fireEvent.click(installPack);
-  expect(mock.api.mock.calls.every(([path]) => path !== '/models/install')).toBe(true);
+  expect(await screen.findByRole('alert')).toHaveTextContent('models.pack_low_disk');
+  const blockedAction = await screen.findByRole('button', { name: /models\.pack_install/ });
+  fireEvent.click(blockedAction);
+  expect(blockedAction).toBeDisabled();
+  expect(mock.api).not.toHaveBeenCalledWith('/models/install', expect.anything());
 });
 
 it('unloads a resident model before deleting its slash-separated repository', async () => {
@@ -344,7 +302,7 @@ it('unloads a resident model before deleting its slash-separated repository', as
 
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ModelLibrary family="tts" />
+      <EngineFamilyList family="tts" />
     </QueryClientProvider>,
   );
 
@@ -392,7 +350,7 @@ it('confirms reinstall, removes the old copy, then starts a fresh install', asyn
 
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ModelLibrary family="asr" />
+      <EngineFamilyList family="asr" />
     </QueryClientProvider>,
   );
 
@@ -455,7 +413,7 @@ it('surfaces the backend routing verdict when selecting an ASR model from the ca
 
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ModelLibrary family="asr" />
+      <EngineFamilyList family="asr" />
     </QueryClientProvider>,
   );
 
@@ -519,7 +477,7 @@ it.each([
           asr: {
             active: selected ? expected : current,
             active_model: selected ? repo : 'another/model',
-            backends: [{ id: expected, available: true }],
+            backends: [{ id: expected, display_name: 'Whisper engine', available: true }],
           },
         });
       }
@@ -533,10 +491,11 @@ it.each([
     const invalidate = vi.spyOn(client, 'invalidateQueries');
     render(
       <QueryClientProvider client={client}>
-        <ModelLibrary family="asr" />
+        <EngineFamilyList family="asr" />
       </QueryClientProvider>,
     );
 
+    await screen.findByText('modelMaintenance.installed');
     fireEvent.click(await screen.findByRole('button', { name: 'modelSettings.select' }));
 
     await waitFor(() =>
@@ -548,7 +507,10 @@ it.each([
         }),
       ),
     );
-    expect(await screen.findByRole('button', { name: 'modelSettings.selected' })).toBeDisabled();
+    expect(await screen.findByText('modelSettings.selected')).toBeVisible();
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'modelSettings.select' })).toBeNull(),
+    );
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['engines'] });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['performance-profile'] });
     expect(mock.api.mock.calls.every(([path]) => path !== '/models/install')).toBe(true);
@@ -593,7 +555,9 @@ it.each([
     const client = new QueryClient();
     render(
       <QueryClientProvider client={client}>
-        <ModelLibrary family="tts" />
+        <ModelLicenseFilter>
+          <EngineFamilyList family="tts" />
+        </ModelLicenseFilter>
       </QueryClientProvider>,
     );
     await screen.findByText('modelMaintenance.inMemory');
@@ -601,8 +565,12 @@ it.each([
 
     if (selected) {
       const card = screen.getByRole('group', { name: selected });
-      expect(within(card).getByText('modelSettings.selected')).toBeInTheDocument();
-      expect(card.closest('[data-slot="settings-row"]')).toHaveAttribute('data-active', 'true');
+      expect(
+        within(card.closest('[data-slot="model-row"]') as HTMLElement).getByText(
+          'modelSettings.selected',
+        ),
+      ).toBeInTheDocument();
+      expect(card.closest('[data-slot="model-row"]')).toHaveAttribute('data-active', 'true');
       expect(screen.getAllByText('modelSettings.selected')).toHaveLength(1);
     } else {
       expect(screen.queryByText('modelSettings.selected')).not.toBeInTheDocument();
@@ -637,7 +605,7 @@ it('surfaces an interrupted cache as repairable and removable', async () => {
 
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ModelLibrary family="tts" />
+      <EngineFamilyList family="tts" />
     </QueryClientProvider>,
   );
 
@@ -682,7 +650,7 @@ it('keeps speaker diarisation models discoverable after setup', async () => {
   expect(modelFamilies).toContain('diarisation');
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ModelLibrary family={'diarisation' as never} />
+      <DiarisationSettings />
     </QueryClientProvider>,
   );
 
@@ -690,43 +658,59 @@ it('keeps speaker diarisation models discoverable after setup', async () => {
   expect(screen.queryByText('Unrelated TTS')).not.toBeInTheDocument();
 });
 
-it.each(modelFamilies)('defaults the %s licence filter to commercial models', async (family) => {
-  const overrides = {
-    role: family === 'dictation' ? 'ASR' : family.toUpperCase(),
-    ...(family === 'dictation' ? { dictation_id: 'test-dictation' } : {}),
-  };
-  const models = [
-    licenceModel('Commercial model', 'commercial', overrides),
-    licenceModel('Noncommercial model', 'noncommercial', overrides),
-    licenceModel('Conditional model', 'conditions', overrides),
-    licenceModel('Unknown model', 'unknown', overrides),
-    licenceModel('Future model', 'future-category', overrides),
-    licenceModel('Missing licence model', undefined, overrides),
-  ];
-  mock.api.mockImplementation((path: string) => {
-    if (path === '/models') return Promise.resolve({ models });
-    if (path === '/models/install/status') return Promise.resolve({ jobs: [] });
-    if (path === '/model/loaded') return Promise.resolve({ models: [], count: 0 });
-    return Promise.resolve({});
-  });
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <ModelLibrary family={family} />
-    </QueryClientProvider>,
-  );
+it.each(modelFamilies.filter((family) => family !== 'llm'))(
+  'defaults the %s licence filter to commercial models',
+  async (family) => {
+    const overrides = {
+      role: family === 'dictation' ? 'ASR' : family.toUpperCase(),
+      ...(family === 'dictation' ? { dictation_id: 'test-dictation' } : {}),
+    };
+    const models = [
+      licenceModel('Commercial model', 'commercial', overrides),
+      licenceModel('Noncommercial model', 'noncommercial', overrides),
+      licenceModel('Conditional model', 'conditions', overrides),
+      licenceModel('Unknown model', 'unknown', overrides),
+      licenceModel('Future model', 'future-category', overrides),
+      licenceModel('Missing licence model', undefined, overrides),
+    ];
+    mock.api.mockImplementation((path: string) => {
+      if (path === '/models') return Promise.resolve({ models });
+      if (path === '/models/install/status') return Promise.resolve({ jobs: [] });
+      if (path === '/model/loaded') return Promise.resolve({ models: [], count: 0 });
+      if (path === '/dictation/models') return Promise.resolve({ models: [] });
+      if (path === '/engines/translation') return Promise.resolve({ engines: [] });
+      if (path === '/engines/diarisation') return Promise.resolve({ options: [] });
+      return Promise.resolve({});
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ModelLicenseFilter>
+          {family === 'translation' ? (
+            <TranslationSettings />
+          ) : family === 'dictation' ? (
+            <DictationList />
+          ) : family === 'diarisation' ? (
+            <DiarisationSettings />
+          ) : (
+            <EngineFamilyList family={family} />
+          )}
+        </ModelLicenseFilter>
+      </QueryClientProvider>,
+    );
 
-  await screen.findByText('Commercial model');
-  const filter = screen.getByRole('button', { name: 'modelSettings.licenseFilter' });
-  expect(filter).toHaveTextContent('modelSettings.commercialOnly');
-  for (const model of models.slice(1))
-    expect(screen.queryByText(model.label)).not.toBeInTheDocument();
+    await screen.findByText('Commercial model');
+    const filter = screen.getByRole('button', { name: 'modelSettings.licenseFilter' });
+    expect(filter).toHaveTextContent('modelSettings.commercialOnly');
+    for (const model of models.slice(1))
+      expect(screen.queryByText(model.label)).not.toBeInTheDocument();
 
-  fireEvent.click(filter);
-  // The popup escapes the scrolling settings container.
-  expect(screen.getByRole('listbox').closest('section')).toBeNull();
-  fireEvent.mouseDown(screen.getByRole('option', { name: 'modelSettings.allLicenses' }));
-  for (const model of models) expect(screen.getByText(model.label)).toBeInTheDocument();
-});
+    fireEvent.click(filter);
+    // The popup escapes the scrolling settings container.
+    expect(screen.getByRole('listbox').closest('section')).toBeNull();
+    fireEvent.mouseDown(screen.getByRole('option', { name: 'modelSettings.allLicenses' }));
+    for (const model of models) expect(screen.getByText(model.label)).toBeInTheDocument();
+  },
+);
 
 it('combines the licence filter with search, unavailable counts and keyboard selection', async () => {
   const models = [
@@ -746,7 +730,9 @@ it('combines the licence filter with search, unavailable counts and keyboard sel
   });
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ModelLibrary family="tts" />
+      <ModelLicenseFilter>
+        <EngineFamilyList family="tts" />
+      </ModelLicenseFilter>
     </QueryClientProvider>,
   );
 
@@ -756,9 +742,7 @@ it('combines the licence filter with search, unavailable counts and keyboard sel
   fireEvent.change(search, { target: { value: 'narration' } });
   const filter = screen.getByRole('button', { name: 'modelSettings.licenseFilter' });
   fireEvent.click(filter);
-  const optionSearch = within(screen.getByRole('listbox')).getByRole('textbox', {
-    name: 'common.search',
-  });
+  const optionSearch = screen.getByRole('combobox', { name: 'modelSettings.licenseFilter' });
   fireEvent.keyDown(optionSearch, { key: 'ArrowDown' });
   fireEvent.keyDown(optionSearch, { key: 'Enter' });
   expect(filter).toHaveTextContent('modelSettings.noncommercialOnly');
@@ -792,6 +776,8 @@ it('searches model metadata and keeps incompatible choices folded', async () => 
             note: 'Expressive narration',
             supported: true,
           },
+          { ...base, repo_id: 'owner/second', label: 'Second model', supported: true },
+          { ...base, repo_id: 'owner/third', label: 'Third model', supported: true },
           {
             ...base,
             repo_id: 'owner/apple-only',
@@ -809,7 +795,7 @@ it('searches model metadata and keeps incompatible choices folded', async () => 
 
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ModelLibrary family="tts" />
+      <EngineFamilyList family="tts" />
     </QueryClientProvider>,
   );
 
@@ -864,16 +850,19 @@ it('shows device recommendations and live aggregate download telemetry', async (
 
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ModelLibrary family="tts" />
+      <EngineFamilyList family="tts" />
     </QueryClientProvider>,
   );
 
   await screen.findByText('Fast local model');
   expect(screen.getByText('firstrun.chip_recommended')).toBeInTheDocument();
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
-  expect(screen.getByText('512.0 MB / 1.00 GB')).toBeInTheDocument();
-  expect(screen.getByText('8.0 MB/s')).toBeInTheDocument();
-  expect(screen.getByText('~2m')).toBeInTheDocument();
+  // Bytes, speed and ETA come from the shared install progress (formatted
+  // values are covered in model-install-progress.test.tsx).
+  expect(screen.getByRole('status')).toHaveTextContent('modelInstall.downloadingPct');
+  expect(
+    screen.getByText('modelInstall.bytes · modelInstall.speed · modelInstall.eta'),
+  ).toBeInTheDocument();
 });
 
 it('shows the device bundle, warns before exceeding disk space, and starts selected installs', async () => {
@@ -1082,7 +1071,7 @@ it('sends a gated install that failed on a chosen mirror to the mirror settings'
 
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ModelLibrary family="tts" />
+      <EngineFamilyList family="tts" />
     </QueryClientProvider>,
   );
 

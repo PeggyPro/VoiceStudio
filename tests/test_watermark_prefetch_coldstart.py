@@ -143,12 +143,14 @@ def test_prefetch_generator_does_not_download_with_empty_offline_cache(
     assert calls == []
 
 
-def test_prefetch_generator_loads_cached_checkpoint_offline(
-    monkeypatch, tmp_path, watermark
+@pytest.mark.parametrize("filename", ["generator_base.pth", "0f195d476dd87ca1bd7b09e6"])
+@pytest.mark.parametrize("payload", [b"", b"checkpoint"])
+def test_prefetch_generator_only_loads_nonempty_cached_checkpoint_offline(
+    monkeypatch, tmp_path, watermark, filename, payload
 ):
     cache_dir = tmp_path / "audioseal"
     cache_dir.mkdir()
-    (cache_dir / "generator_base.pth").touch()
+    (cache_dir / filename).write_bytes(payload)
     monkeypatch.setenv("AUDIOSEAL_CACHE_DIR", str(tmp_path))
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setattr(watermark, "will_mark", lambda: True)
@@ -157,7 +159,7 @@ def test_prefetch_generator_loads_cached_checkpoint_offline(
 
     watermark.prefetch_generator()
 
-    assert calls == [{"mark_prefetched": True}]
+    assert calls == ([{"mark_prefetched": True}] if payload else [])
 
 
 def test_detector_load_is_not_blocked_by_a_generator_prefetch(monkeypatch, watermark):

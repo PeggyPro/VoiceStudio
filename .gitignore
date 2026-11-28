@@ -7,7 +7,7 @@ __pycache__/
 *.so
 *.egg
 *.egg-info/
-.venv/
+.venv
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -30,6 +30,7 @@ bun.lockb
 frontend/src-tauri/
 electron/.tmp-native-target/
 native/**/target*/
+artifacts
 
 # ─────────────────────────────────────────────────────────────────────────
 #  Secrets & env
@@ -193,4 +194,3 @@ backend/assets/samples/demo/dubbing/*.src.wav
 # handoff (canonical in vssaas) and Microsoft Store listing text drafts.
 /account_login/
 /store-*-en.txt
-artifacts

@@ -269,6 +269,18 @@ def test_build_roundtrip_identity_fields(voices_dir):
         assert any(n.startswith("ref_audio") for n in zf.namelist())
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_manifest_records_preview_embedding_result(voices_dir, monkeypatch, changed):
+    from services import watermark
+    monkeypatch.setattr(watermark, "_check_available", lambda: True)
+    _write_wav(voices_dir / "abc.wav")
+    profile = {**_PROFILE, "ref_audio_path": "abc.wav"}
+    content = build_persona_bundle(
+        profile, embed_fn=lambda wav, sr: wav * 0.99 if changed else wav,
+    )
+    assert parse_persona_bundle(content).watermarked_preview is changed
+
+
 def test_build_no_source_raises_no_preview_source(voices_dir):
     profile = {**_PROFILE, "kind": "clone", "ref_audio_path": None, "locked_audio_path": None}
     with pytest.raises(NoPreviewSource):
