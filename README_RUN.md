@@ -9,9 +9,17 @@
 
 本机 `.npmrc` 已经把 npm 默认源指向内网 Nexus；Python 侧 `uv.lock` 写死 `https://pypi.org/simple`，不受 `.npmrc` 影响。
 
+**结论先说：这台机器上 npm 依赖只有 Nexus 这一条路能装完。** 实测同一份 1076 个包：
+
+| 源 | 结果 |
+| --- | --- |
+| Nexus `100.64.0.8:8081` | **599 包 26.75 秒装完**，`bun.lock` 正常生成 |
+| `registry.npmjs.org` | 长时间停在 `Installing [1064/1076]`，8 条 Cloudflare 连接，实测吞吐 **0.07 MB/s** |
+| `registry.npmmirror.com` | 直接失败：镜像缺新版包（`@scalar/icons@0.7.12` 只到 `0.7.11`） |
+
 | 依赖 | 本机默认走的源 | 国内备用源 | 备注 |
 | --- | --- | --- | --- |
-| npm 包（bun） | `http://100.64.0.8:8081/repository/npm-group/`（Nexus，带缓存） | `https://registry.npmmirror.com` | 命中 Nexus 缓存时最快 |
+| npm 包（bun） | `http://100.64.0.8:8081/repository/npm-group/`（Nexus，带缓存） | `https://registry.npmmirror.com` | Nexus 是唯一实测能装完的；npmmirror 会有新包延迟 |
 | PyPI（uv） | `https://pypi.org/simple`（写死在 `uv.lock`） | `http://100.64.0.8:8081/repository/pypi-group/simple`、`https://mirrors.aliyun.com/pypi/simple` | 换源必须放弃 `--locked` |
 | torch / torchaudio / torchvision | `https://download.pytorch.org/whl/cu128` | `https://mirrors.aliyun.com/pytorch-wheels/cu128` | 约 2.5 GB，整条链最慢的一段 |
 | Electron 二进制 | GitHub Releases | `https://npmmirror.com/mirrors/electron/` | 约 120 MB，孤立的卡点 |
@@ -26,13 +34,15 @@
 
 顺序固定：JS 依赖 → Electron 二进制 → Python 后端。
 
-### 1. JS 依赖（三选一）
+### 1. JS 依赖
 
-**A. 内网 Nexus（默认，走缓存）**
+**A. 内网 Nexus（这就是正确做法，别换）**
 
 ```powershell
-bun install --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 8
+bun install --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 16
 ```
+
+实测 599 个包 **26.75 秒**装完，并生成 `bun.lock`。
 
 **结尾的斜杠必须带。** 实测少斜杠时 bun 会把最后一段路径吃掉：
 
@@ -41,22 +51,27 @@ error: GET http://100.64.0.8:8081/repository/is-odd - 400
 error: is-odd@^3.0.1 failed to resolve
 ```
 
-**B. 国内镜像，且不走本地缓存**（怀疑缓存中毒 / 想验证干净安装时用）
+**B. npmmirror（只在 Nexus 真的挂了时临时用）**
 
 ```powershell
-bun install --registry https://registry.npmmirror.com --no-cache --network-concurrency 8 --cache-dir D:\bun-cache-fresh
+bun install --registry https://registry.npmmirror.com --network-concurrency 16
 ```
 
-- `--no-cache`：完全忽略本地 manifest 缓存，元数据重新取。
-- `--cache-dir`：指向一个**新目录**，连已下载的 tarball 也不复用。只用 `--no-cache` 仍会读旧 tarball 缓存。
+镜像对新发布的包有延迟，会直接解析失败——实测 `@scalar/icons`：npmjs / Nexus 有 `0.7.12`，npmmirror 只到 `0.7.11`，于是：
 
-**C. 官方源**（出口网络通畅时）
+```
+error: @scalar/icons@0.7.12 failed to resolve
+```
+
+遇到 `failed to resolve` 先怀疑镜像落后，换回 Nexus，别加 `--force` 硬顶（`--force` 反而会去要最新版，更容易踩到镜像没同步的版本）。
+
+**C. 官方源——这台机器上不要用**
 
 ```powershell
-bun install --registry https://registry.npmjs.org/ --network-concurrency 8
+bun install --registry https://registry.npmjs.org/
 ```
 
-`--network-concurrency` 默认 48，在代理/Nexus 前面容易把连接池打满，表现为长时间停在 `Installing [2/1076]` 不动。降到 8 明显更稳，总耗时通常反而更短。
+实测：8 条连接全落在 Cloudflare（104.16.x.x），吞吐 **0.07 MB/s**，你看到的 `Installing [1064/1076]` 就是这一段——最后十几个包每个都在龟速爬，看起来像卡死，其实是没死。
 
 **想先拿到 lock 再装**（避免每次重复解析）：
 
@@ -68,20 +83,20 @@ bun install --registry http://100.64.0.8:8081/repository/npm-group/
 **看是哪个包卡住**（不下载，只解析，带完整 HTTP 日志）：
 
 ```powershell
-bun install --dry-run --verbose --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 8
+bun install --dry-run --verbose --registry http://100.64.0.8:8081/repository/npm-group/
 ```
 
 输出里逐行是 `HTTP/1.1 GET <真实地址>`，卡在哪一行就是哪个源/哪个包的问题。实测本机不带 `--registry` 时打的就是 Nexus，说明 `.npmrc` 已经生效。
 
-### 2. Electron 二进制（最常见的「卡死」点）
+### 2. Electron 二进制（第二常见的「卡死」点）
 
-`electron@44.3.0` 的 postinstall 从 GitHub Releases 拉约 120 MB，国内经常掉到几十 KB/s 或直接挂住。装 JS 依赖前先设：
+`electron` 的 postinstall 从 GitHub Releases 拉约 120 MB，国内经常掉到几十 KB/s 或直接挂住。装 JS 依赖前先设：
 
 ```powershell
 $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 $env:ELECTRON_BUILDER_BINARIES_MIRROR = "https://npmmirror.com/mirrors/electron-builder-binaries/"
 $env:PLAYWRIGHT_DOWNLOAD_HOST = "https://npmmirror.com/mirrors/playwright"
-bun install --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 8
+bun install --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 16
 ```
 
 只想先跑 web、暂时不跑桌面壳：
@@ -170,33 +185,44 @@ taskkill /F /IM bun.exe
 taskkill /F /IM node.exe
 ```
 
-**第 2 步：判断卡在解析还是下载**
+**第 2 步：判断是「慢」还是「死」**
 
 ```powershell
-bun install --dry-run --verbose --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 8
+# 看 bun 在跟谁说话、有几条连接
+Get-NetTCPConnection -State Established | Where-Object { $_.OwningProcess -in (Get-Process bun).Id }
 ```
 
-- 卡在 `GET .../repository/npm-group/<包名>`：registry 侧问题 → 换 B 源（npmmirror）再试。
-- 解析完了、停在下载/`Installing [n/1076]`：tarball 侧问题 → 换 `--cache-dir` 新目录 + 降并发。
+- 连着 `104.16.x.x`（Cloudflare = npmjs）：那是**慢**，不是死。本机实测 0.07 MB/s，最后十几个包能爬十分钟。直接杀掉换 Nexus。
+- 连着 `100.64.0.8:8081` 又不动：Nexus 侧/隧道问题，见第 4 步。
+
+```powershell
+bun install --dry-run --verbose --registry http://100.64.0.8:8081/repository/npm-group/
+```
+
+- 卡在 `GET .../repository/npm-group/<包名>`：registry 侧问题。
+- 解析完了、停在下载/`Installing [n/1076]`：tarball 侧慢 → 换 Nexus + 提并发。
 - 完全没输出、CPU 100%：残留状态空转 → 第 3、4 步。
 
-**第 3 步：降并发 + 换源**
+**第 3 步：换成 Nexus（90% 的情况到这一步就结束了）**
 
 ```powershell
-bun install --registry https://registry.npmmirror.com --network-concurrency 6
+taskkill /F /IM bun.exe
+bun install --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 16
 ```
 
-**第 4 步：换新缓存目录（绕开坏缓存）**
+已下载过的包走缓存，不会重下。实测从零到装完 26.75 秒。
+
+**第 4 步：换新缓存目录（怀疑缓存坏了）**
 
 ```powershell
-bun install --registry https://registry.npmmirror.com --cache-dir D:\bun-cache-fresh --no-cache
+bun install --registry http://100.64.0.8:8081/repository/npm-group/ --cache-dir D:\bun-cache-fresh --no-cache
 ```
 
 **第 5 步：确认是 Electron 二进制在拖**（`Installing` 早就跑完却没有下一步）
 
 ```powershell
 $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
-bun install --registry https://registry.npmmirror.com
+bun install --registry http://100.64.0.8:8081/repository/npm-group/
 ```
 
 **第 6 步：清干净重装**（最后手段，会重新下载全部依赖）
@@ -204,7 +230,7 @@ bun install --registry https://registry.npmmirror.com
 ```powershell
 cmd /c rmdir /s /q node_modules
 cmd /c rmdir /s /q electron\node_modules
-bun install --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 8
+bun install --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 16
 ```
 
 ---
@@ -235,17 +261,22 @@ cacheDir = "D:\\bun-cache"
 
 ---
 
-## 五、`--frozen-lockfile` 现在是什么状态
+## 五、`bun.lock` 与 `--frozen-lockfile`
 
-`--frozen-lockfile` 是 CI 专用模式：只要 bun 认为需要改 lock，就报错退出、一个包都不装：
+本仓库 **`.gitignore` 忽略了 `bun.lock`**（`.gitignore:21`），但这个文件**已经在本机生成**（435 KB，1292 个 tarball 全部指向 `100.64.0.8`）。
+
+- **别删它。** 有它以后重复安装只要 74 ms（`bun install --dry-run` 实测），删了就得从零解析 1076 个包。
+- 它不进版本库，所以不会被提交；上游仓库 / CI 镜像里有自己的 lock。
+- `--frozen-lockfile` 是 CI 专用模式，只要 bun 认为要改 lock 就报错退出、一个包都不装：
 
 ```
 error: lockfile had changes, but lockfile is frozen
 note: try re-running without --frozen-lockfile and commit the updated lockfile
 ```
 
-本仓库当前**.gitignore 忽略了 `bun.lock`**（`.gitignore:21`），本地安装根本没有 lock 可冻结，加这个参数只会让安装失败。本地**永远不加**。
-只有在带 `bun.lock` 的上游仓库 / CI 镜像里它才有意义，用来防止依赖被悄悄改动。
+本地**别加**这个参数。
+
+**装完后「某个包在 `node_modules` 里找不到」不是坏**：bun 用隔离布局，真实包在 `node_modules/.bun/node_modules/<包名>`，`node_modules` 顶层只放符号链接。实测 `@scalar/icons` 就在那里，版本 0.7.12。
 
 ---
 
@@ -258,7 +289,12 @@ git diff --stat
 
 - `bun.lock` 已被忽略，**不会**出现在上面，也不需要提交。
 - `uv.lock` 是入库文件：只要换过 Python 索引，就会看到它被改写 → `git checkout -- uv.lock` 还原再继续。
-- `node_modules` 里的 `patches/` 补丁若报缺失，是仓库没拉全，不是安装问题。
+- `patches/` 补丁若报缺失，是仓库没拉全，不是安装问题。
+- 最快的健康检查（几秒，能验证 electron workspace 的依赖链是通的）：
+
+```powershell
+bun run --cwd electron locale:check
+```
 
 ---
 
@@ -266,11 +302,12 @@ git diff --stat
 
 | 报错 | 原因 | 处理 |
 | --- | --- | --- |
+| 长时间停在 `Installing [1064/1076]` | 在直连 npmjs，Cloudflare 连接吞吐掉到 0.07 MB/s，没死只是在爬 | 杀掉换 Nexus，见第三节第 3 步 |
+| `error: <pkg>@<ver> failed to resolve`（例如 `@scalar/icons@0.7.12`） | 镜像落后：npmmirror 只到 `0.7.11`，npmjs/Nexus 有 `0.7.12` | 换回 Nexus，别用 `--force` |
 | `error: GET .../repository/<pkg> - 400` | registry 地址结尾少了 `/`，bun 吃掉了最后一段路径 | 地址补斜杠 |
-| 长时间停在 `Installing [2/1076]` | 1076 个包全新解析 + 48 并发打满代理 | 降 `--network-concurrency`，换源，见第三节 |
 | `node_modules/electron/install.js` 卡住 / 下载 0 KB | Electron 二进制走 GitHub | 设 `ELECTRON_MIRROR`，见一.2 |
 | `The lockfile at 'uv.lock' needs to be updated, but '--locked' was provided` | 换过 Python 索引，`uv.lock` 与索引不匹配 | 去掉 `--locked`，按一.3B 手动跑，跑完 `git checkout -- uv.lock` |
-| `error: lockfile had changes, but lockfile is frozen` | 用了 `--frozen-lockfile` | 去掉参数；本仓库也没有可冻结的 lock |
+| `error: lockfile had changes, but lockfile is frozen` | 用了 `--frozen-lockfile` | 去掉参数 |
 | `Slow filesystem detected` | 缓存目录文件数太多 | 见第四节，`cacheDir` 放本机 SSD |
 | 100% CPU 但 `node_modules` 不动 | 上次安装残留导致空转 | `taskkill` 后换新 `--cache-dir` 重装 |
 | `Couldn't find patch file: patches/xxx.patch` | `patchedDependencies` 的补丁没检出 | 拉全仓库（`patches/` 要一起拉） |
