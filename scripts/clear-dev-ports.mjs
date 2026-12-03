@@ -190,8 +190,11 @@ function inspectMac(pid) {
 
 function inspectWindows(pid) {
   const powershell = [
-    `$item = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${pid}'`,
-    "if ($item) {",
+    `$item = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction SilentlyContinue`,
+    // A process that exits between the port listing and this query leaves `$item`
+    // null, and a half-torn-down process can report a null CreationDate. Reading
+    // properties off either throws, which used to abort `predev:*` entirely.
+    "if ($item -and $item.CreationDate) {",
     "  [pscustomobject]@{",
     "    ProcessId = $item.ProcessId",
     "    ExecutablePath = $item.ExecutablePath",
@@ -206,7 +209,9 @@ function inspectWindows(pid) {
     { encoding: "utf8" },
   );
   if (inspection.error) throw inspection.error;
-  if (inspection.status !== 0) throw new Error(`Windows process inspection failed for pid ${pid}`);
+  // A transient WMI failure must not abort `predev:*`: treat it as "unknown
+  // process" and let the final port re-check report a genuinely stuck listener.
+  if (inspection.status !== 0) return null;
   const json = inspection.stdout.trim();
   if (!json) return null;
   const info = JSON.parse(json);

@@ -198,20 +198,45 @@ git checkout -- uv.lock
 
 ## 二、启动项目
 
+**必须在仓库根目录跑**（`D:\Users\fuhan\Documents\github\VoiceStudio`），不要在 `backend\` 里跑——`predev:web`、`setup:api`、`scripts\clear-dev-ports.mjs` 的相对路径都是按根写的。
+
 ```powershell
-bun run dev:web       # web：setup:api + api + 前端
+bun run dev:web       # web：setup:api + api + 前端（实测 Vite :3901、uvicorn :3900）
 bun run dev:desktop   # 桌面（Electron）
 ```
 
 其他入口：`bun run dev:api`（只起后端）、`bun run dev:frontend`（只起前端）、`bun run start`（跑已构建产物）。
 
-`dev:web` / `desktop` 前面挂了 `predev:web`、`predesktop`，会**自动再跑一次 `bun install`**。源没配好时表现为「启动卡在安装」，不是启动脚本的问题。
+`dev:web` / `desktop` 前面挂了 `predev:web`、`predesktop`，会**自动再跑一次 `bun install`**。别看到 `bun install` 就以为没装好：
+
+- 依赖齐了的时候它只做重链接，实测 **`599 packages installed [3.9s]`**，然后自己往下走。
+- 会打印 `Installing [2/1075]`——**这个数字不是进度条卡住，别按 Ctrl+C**，等 4 秒。
+- 只有卡到 30 秒以上、且 `Get-Process bun | Select CPU` 显示 CPU 接近 100% 才是 §三那种 404 重试空转。
+
+一次完整的健康启动实测输出（从根目录）：
+
+```
+bun install v1.4.3          Checked 1075 installs across 1226 packages (no changes) [833.00ms]
+[setup] PyTorch: cuda        cuDNN 8 compat: 7 libraries ready
+[fe]     VITE v8.4.1  ready in 1917 ms      ->  http://localhost:3901/
+[api]    Application startup complete.      ->  Uvicorn running on http://127.0.0.1:3900
+```
 
 ---
 
 ## 三、安装卡住的排查顺序
 
 按顺序试，前一步好了就停。
+
+**第 0 步：先看是不是 §5.0 那个「自动升级」在作祟**（最常见）
+
+```powershell
+# 连跑两次，两次字节数必须一样；变大就是又在升级
+bun install; (Get-Item bun.lock).Length
+bun install; (Get-Item bun.lock).Length
+```
+
+不一样 → 直接跳 §5.0，那条 `bunfig.toml` 一加，这个故障永久消失。
 
 **第 1 步：结束残留进程**
 
@@ -308,7 +333,7 @@ cacheDir = "D:\\bun-cache"
 
 - 全局 bunfig 对本机所有项目生效，仓库不受污染。
 - 一定要放**本机盘**（SSD），不要放网络盘或虚拟机共享目录。
-- 想只对某个项目生效，才在仓库根建 `bunfig.toml`（这个文件名没被 `.gitignore` 忽略，记得自行处理提交）。
+- 想只对某个项目生效，才在仓库根建 `bunfig.toml`（这个文件名**没被 `.gitignore` 忽略**，用 `Add-Content .git\info\exclude "`nbunfig.toml"` 挡在版本控制外，仓库依旧干净）。
 
 环境变量要长期生效（**不要用 `setx`**）：
 
@@ -320,9 +345,46 @@ cacheDir = "D:\\bun-cache"
 
 ## 五、`bun.lock` 与 `--frozen-lockfile`
 
+### 5.0 根因：`predev:web` 里那条不带参数的 `bun install` 会自动升级依赖
+
+这是「装好了、一启动又卡安装」的真正原因，跟目录、跟源都无关：
+
+| 现象 | 实测 |
+| --- | --- |
+| 启动时 `Installing [1071/1075]` 不动 | `bun.lock` 从 **325,251 → 436,395 字节**，被重新解析并升级了一批版本 |
+| CPU 打满 | 后台两个 bun 进程，其中一个已烧 **2823 秒 CPU**（47 分钟） |
+| 为什么卡住 | 升级出来的新版本 Nexus 上没有 → 404 → 无限重试 |
+
+`bun install` 不带 `--frozen-lockfile` 时，bun 会按 `package.json` 的 semver 范围**重新解析**，把 lock 里「有更新」的包升级掉。上游仓库在完整 registry 上跑没事，这台机器上就是灾难。
+
+**本机修法（一行，已在本机落地）**：仓库根建一个不提交的 `bunfig.toml`：
+
+```powershell
+@'
+[install]
+frozenLockfile = true
+registry = "https://registry.npmmirror.com"
+'@ | Set-Content -Path bunfig.toml -Encoding utf8
+Add-Content .git\info\exclude "`nbunfig.toml"   # 只对本机生效，不进仓库
+```
+
+效果实测：反正 `bun install`（就是 `predev:web` 跑的那条）现在 **exit 0 / 4.6 秒 / lock 保持 325,251 字节不变**，之后再没出现过升级和 404 重试。整条 `bun run dev:web` 从根目录：
+
+```
+VITE v8.4.1  ready in 1580 ms      -> http://localhost:3901/
+Application startup complete.      -> Uvicorn running on http://127.0.0.1:3900
+Loaded 42 models from backend\config\models.yaml
+```
+
+**确认这行生效的办法**：连续跑两次 `bun install`，`(Get-Item bun.lock).Length` 必须两次都一样；一变就是又在升级。
+
+**边界（实测）**：`frozenLockfile` 只在「lock 存在」时拦截升级。如果 `bun.lock` 被删了，bun 仍会重新解析（实测一次拉 1650 个包并写回新 lock）——所以 **lock 丢了先按 §5.1 从备份还原，别直接 `bun install`**。
+
+### 5.1 lock 本身
+
 本仓库 **`.gitignore` 忽略了 `bun.lock`**（`.gitignore:21`，提交 `38e10ff37`），所以**它随时可能被 `git clean` / 重新检出吞掉**——本机已经丢过一次，丢了之后每次安装都退回「从零解析最新版」，也就是 §一.1B 那个故障。
 
-现在这份 lock 的实况：**326,719 字节 / 1228 个包 / 1077 条安装记录**。
+现在这份 lock 的实况：**325,251 字节 / 1226 个包 / 1075 条安装记录**。
 
 - **别删它。** 有它以后重复安装只要 915 ms（`Checked 1075 installs across 1226 packages (no changes)`），删了就要重新解析。
 - **已备份到仓库外**：`D:\bun-lock-backup\VoiceStudio.bun.lock`。丢了就 `Copy-Item D:\bun-lock-backup\VoiceStudio.bun.lock .\bun.lock -Force`，不用重新解析。
@@ -414,3 +476,5 @@ bun run --cwd electron locale:check
 | 100% CPU 但 `node_modules` 不动 | 上次安装残留导致空转 | `taskkill` 后换新 `--cache-dir` 重装 |
 | `Couldn't find patch file: patches/xxx.patch` | `patchedDependencies` 的补丁没检出 | 拉全仓库（`patches/` 要一起拉） |
 | torch 下载到一半超时 | `download.pytorch.org` 约 2.5 GB | 加大 `UV_HTTP_TIMEOUT`，或按一.3B 换 aliyun torch 镜像 |
+| `error: Windows process inspection failed for pid NNNN`（`predev:web` 直接退出） | `scripts/clear-dev-ports.mjs` 列完监听端口后，那个进程刚好在此时结束，`CreationDate` 读到 null 就抛异常——纯竞态 | 已修（`inspectWindows` 加了判空 + 读取失败按「未知进程」跳过）。再遇到就重跑一次 |
+| `Ports still occupied by process NNNN` | 上一轮 dev 残留的 Vite/Uvicorn 还占着 3900/3901 | 按第三节第 1 步结束后重跑 |
