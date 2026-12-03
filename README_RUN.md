@@ -15,7 +15,7 @@
 
 | 源 | 单独装的结果 | 缺什么 |
 | --- | --- | --- |
-| Nexus `100.64.0.8:8081` | 解析就崩：`No version matching "1.86.1" found for specifier "@scalar/api-reference" (but package exists)` | packument（版本列表）过期；被打补丁后仍有 **22 个 tarball 404** |
+| Nexus `100.64.0.8:8081` | 解析就崩：`No version matching "1.86.1" found for specifier "@scalar/api-reference" (but package exists)` | packument（版本列表）过期；绕过后仍有 **20~25 个 tarball 404**（上游每发一批新版就变一次） |
 | `registry.npmmirror.com` | 装上 **603/604** 个 | 只缺 `electron-to-chromium@1.5.497` |
 | `registry.npmjs.org` | 包最全，但吞吐 **0.07 MB/s**（8 条 Cloudflare 连接） | 不缺包，只是慢到像卡死 |
 
@@ -58,10 +58,23 @@ bun install --frozen-lockfile --registry https://registry.npmmirror.com --networ
 bun install --frozen-lockfile --registry https://registry.npmjs.org --network-concurrency 4
 ```
 
-判成功只看最后一段的 `EXIT=0`；出现 `Failed to install N package(s)` 就换下一段。装完再跑一次 `--frozen-lockfile` 应该立刻返回：
+**判成功只看最后一段的 `EXIT=0`，别看第 2 段失败就以为完了。** 第 2 段（Nexus）**经常 exit 1**，这是设计内的：它只负责把大部分包搬下来，剩下二十几个新版镜像跟不上，交给第 3 段。实测整条链：
 
 ```
-Checked 1077 installs across 1228 packages (no changes) [913.00ms]
+2-nexus   exit=1   4.8s   failed to download concurrently@10.1.0 / playwright@1.65.2 / @vitejs/plugin-react@6.3.1 / posthog-js@1.456.7 ...
+3-mirror  exit=0   7.8s   24 packages installed
+```
+
+装完再跑一次 `--frozen-lockfile` 应该立刻返回：
+
+```
+Checked 1075 installs across 1226 packages (no changes) [915.00ms]
+```
+
+**第 1 段 0.7 秒就返回 exit 0** 说明 lock 已经是最新的，直接跑第 2 段；但第 2 段若报下面这句，说明 lock 与 `package.json` 不同步（或被上次中断写坏），把第 1 段再跑一遍：
+
+```
+error: lockfile had changes, but lockfile is frozen
 ```
 
 **结尾的斜杠必须带**（第 2 段）。实测少斜杠时 bun 会把最后一段路径吃掉：
@@ -225,6 +238,25 @@ bun install --dry-run --verbose --registry http://100.64.0.8:8081/repository/npm
 - 解析完了、停在下载/`Installing [n/1076]`：tarball 侧慢 → 换 Nexus + 提并发。
 - 完全没输出、CPU 100%：残留状态空转 → 第 3、4 步。
 
+**最常见的那种「卡死」：`Installing [1050/1075]` + 屏幕上一片 404，CPU 打满**
+
+```
+error: failed to download @scalar/blocks@0.11.2: 404 Not Found
+error: failed to download axios@1.22.0: 404 Not Found
+error: failed to download flatted@3.5.1: 404 Not Found
+error: failed to download posthog-js@1.456.7: 404 Not Found
+...
+Installing [1050/1075]
+```
+
+**这不是卡住，是在对 404 做重试。** 实测 3 分钟烧掉 **317 秒 CPU**，剩下那 25 个包 Nexus 永远拿不到，等一小时也不会前进。这样确认：
+
+```powershell
+Get-Process bun | Select-Object Id,CPU,StartTime
+```
+
+`CPU` 秒数接近「已运行秒数 × 100%」就是重试空转。**别等，直接 Ctrl+C**，然后跑 §一.1A 第 3 段——npmmirror 7.8 秒就把这 24 个补齐。
+
 **第 3 步：换成 lock + Nexus（90% 的情况到这一步就结束了）**
 
 ```powershell
@@ -292,7 +324,7 @@ cacheDir = "D:\\bun-cache"
 
 现在这份 lock 的实况：**326,719 字节 / 1228 个包 / 1077 条安装记录**。
 
-- **别删它。** 有它以后重复安装只要 913 ms（`Checked 1077 installs across 1228 packages (no changes)`），删了就要重新解析。
+- **别删它。** 有它以后重复安装只要 915 ms（`Checked 1075 installs across 1226 packages (no changes)`），删了就要重新解析。
 - **已备份到仓库外**：`D:\bun-lock-backup\VoiceStudio.bun.lock`。丢了就 `Copy-Item D:\bun-lock-backup\VoiceStudio.bun.lock .\bun.lock -Force`，不用重新解析。
 - **lock 里不写 URL**（bun 1.4.3 的文本格式只记 `name@version` + `sha512`），所以同一份 lock 三个源通用，不需要改地址——`--registry` 换哪个就从哪个下。
 - 它不进版本库，所以不会被提交；上游仓库 / CI 镜像里有自己的 lock。
@@ -310,6 +342,35 @@ error: lockfile had changes, but lockfile is frozen
 ---
 
 ## 六、装完检查
+
+**三层自检，一条一条看输出**（`bun run dev:web` 能不能起，就取决于这三层）：
+
+```powershell
+# 第 1 层：JS 依赖（应打印 Checked ... (no changes) 且 $LASTEXITCODE 为 0）
+bun install --frozen-lockfile --registry http://100.64.0.8:8081/repository/npm-group/
+
+# 第 2 层：Electron 二进制（应打印 v44.12.0；报 ENOENT/path.txt 缺失就是没装，见 §一.2）
+& .\node_modules\.bun\electron@*\node_modules\electron\dist\electron.exe --version
+
+# 第 3 层：Python 后端（应打印 torch 2.8.0+cu128 等版本号）
+.\.venv\Scripts\python.exe -c "import torch, fastapi, transformers, soundfile, alembic; print('torch', torch.__version__); print('fastapi', fastapi.__version__)"
+
+# 最后一步：前端 dev server 起得来（应打印 VITE ready + http://localhost:3901/）
+bun run --cwd electron dev:web
+```
+
+实测本机三层全过：`Checked 1075 installs across 1226 packages` / `v44.12.0` / `torch 2.8.0+cu128`，Vite `ready in 1559 ms`。
+
+**Electron 二进制单独补装**（`bun install` 跳过或没跑 postinstall 时，`dist\electron.exe` 不存在就是这个原因）：
+
+```powershell
+$env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
+Push-Location .\node_modules\.bun\electron@*\node_modules\electron
+node install.js
+Pop-Location
+```
+
+实测 151 MB / **28.8 秒**（GitHub 直连同样会卡在这里）。必须在 electron 包自己的目录里跑，否则 `Cannot find module 'install.js'`。
 
 ```powershell
 git status --porcelain
@@ -341,7 +402,8 @@ bun run --cwd electron locale:check
 | --- | --- | --- |
 | 长时间停在 `Installing [1064/1076]` | 在直连 npmjs，Cloudflare 连接吞吐掉到 0.07 MB/s，没死只是在爬 | 杀掉换 Nexus，见第三节第 3 步 |
 | `No version matching "1.86.1" found for specifier "@scalar/api-reference" (but package exists)` | Nexus 缓存的版本列表过期（包在、版本没登记）；精确版本端点照样 200，别被误导 | 按 §一.1A 用 npmjs 生成 lock 再 frozen 安装 |
-| `failed to download <pkg>@<ver>: 404 Not Found`（`http://100.64.0.8:8081/...`） | 该版本 Nexus 没同步（实测 22 个，全是 `@scalar/*`、`playwright`、`flatted` 这类新发布） | 换 `--registry https://registry.npmmirror.com` 再跑一次 frozen |
+| `failed to download <pkg>@<ver>: 404 Not Found`（`http://100.64.0.8:8081/...`） | 该版本 Nexus 没同步（实测 24 个：`@scalar/*`、`playwright`、`axios@1.22.0`、`posthog-js`、`flatted` 这类新发布） | 换 `--registry https://registry.npmmirror.com` 再跑一次 frozen |
+| 停在 `Installing [1050/1075]`，刷一堆 404，CPU 打满 | bun 在重试那些 Nexus 永远拿不到的包（实测 3 分钟烧 317 秒 CPU），不是卡死 | Ctrl+C，直接跑 §一.1A 第 3 段 |
 | `failed to download electron-to-chromium@1.5.497: 404`（npmmirror） | npmmirror 比 Nexus 还缺这一个 | 最后一段用 `https://registry.npmjs.org`，只有 1 个包，几秒 |
 | `error: <pkg>@<ver> failed to resolve`（例如 `@scalar/icons@0.7.12`） | 镜像落后：npmmirror 只到 `0.7.11`，npmjs/Nexus 有 `0.7.12` | 换回 Nexus；别用 `--force`（它会去要最新版，更容易踩同步延迟） |
 | `error: GET .../repository/<pkg> - 400` | registry 地址结尾少了 `/`，bun 吃掉了最后一段路径 | 地址补斜杠 |
