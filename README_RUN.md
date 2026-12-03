@@ -9,17 +9,21 @@
 
 本机 `.npmrc` 已经把 npm 默认源指向内网 Nexus；Python 侧 `uv.lock` 写死 `https://pypi.org/simple`，不受 `.npmrc` 影响。
 
-**结论先说：这台机器上 npm 依赖只有 Nexus 这一条路能装完。** 实测同一份 1076 个包：
+**结论先说：没有任何一个源能独立装完这份依赖图。** 三个源各自缺不同的新版包，正确做法是**先钉住 lock，再按 Nexus → npmmirror → npmjs 的顺序补尾巴**（命令见一.1A）。
 
-| 源 | 结果 |
-| --- | --- |
-| Nexus `100.64.0.8:8081` | **599 包 26.75 秒装完**，`bun.lock` 正常生成 |
-| `registry.npmjs.org` | 长时间停在 `Installing [1064/1076]`，8 条 Cloudflare 连接，实测吞吐 **0.07 MB/s** |
-| `registry.npmmirror.com` | 直接失败：镜像缺新版包（`@scalar/icons@0.7.12` 只到 `0.7.11`） |
+实测（同一份 1228 包的 lock）：
+
+| 源 | 单独装的结果 | 缺什么 |
+| --- | --- | --- |
+| Nexus `100.64.0.8:8081` | 解析就崩：`No version matching "1.86.1" found for specifier "@scalar/api-reference" (but package exists)` | packument（版本列表）过期；被打补丁后仍有 **22 个 tarball 404** |
+| `registry.npmmirror.com` | 装上 **603/604** 个 | 只缺 `electron-to-chromium@1.5.497` |
+| `registry.npmjs.org` | 包最全，但吞吐 **0.07 MB/s**（8 条 Cloudflare 连接） | 不缺包，只是慢到像卡死 |
+
+注意两端都会「有包没版本」：Nexus 缺 `@scalar/*` 这一批最新版，npmmirror 缺 `@scalar/icons@0.7.12`、`electron-to-chromium@1.5.497`。**换源要看缺哪个，不是固定哪个源更好。**
 
 | 依赖 | 本机默认走的源 | 国内备用源 | 备注 |
 | --- | --- | --- | --- |
-| npm 包（bun） | `http://100.64.0.8:8081/repository/npm-group/`（Nexus，带缓存） | `https://registry.npmmirror.com` | Nexus 是唯一实测能装完的；npmmirror 会有新包延迟 |
+| npm 包（bun） | `http://100.64.0.8:8081/repository/npm-group/`（Nexus，带缓存，最快） | `https://registry.npmmirror.com`、`https://registry.npmjs.org` | 三个源互补，按一.1A 的三段式补 |
 | PyPI（uv） | `https://pypi.org/simple`（写死在 `uv.lock`） | `http://100.64.0.8:8081/repository/pypi-group/simple`、`https://mirrors.aliyun.com/pypi/simple` | 换源必须放弃 `--locked` |
 | torch / torchaudio / torchvision | `https://download.pytorch.org/whl/cu128` | `https://mirrors.aliyun.com/pytorch-wheels/cu128` | 约 2.5 GB，整条链最慢的一段 |
 | Electron 二进制 | GitHub Releases | `https://npmmirror.com/mirrors/electron/` | 约 120 MB，孤立的卡点 |
@@ -36,49 +40,67 @@
 
 ### 1. JS 依赖
 
-**A. 内网 Nexus（这就是正确做法，别换）**
+**A. 正确流程：先钉 lock，再按 Nexus → npmmirror → npmjs 补尾巴**
+
+四段命令，**逐条执行，直到某一段 `EXIT=0`**。`--frozen-lockfile` 只补装缺的包，装过的不会重下，所以多跑几段不浪费。
 
 ```powershell
-bun install --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 16
+# 1) 只解析元数据生成 lock（9.7 秒，1228 包；元数据小，npmjs 也快）
+bun install --lockfile-only --registry https://registry.npmjs.org/
+
+# 2) 主力下载：Nexus，一次装掉绝大部分（实测 585 包 / 13.8 秒）
+bun install --frozen-lockfile --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 16
+
+# 3) 补 Nexus 404 的那批最新版（实测 603 包 / 10.9 秒）
+bun install --frozen-lockfile --registry https://registry.npmmirror.com --network-concurrency 16
+
+# 4) 补两边都缺的极少数（实测 1 包 / 1.9 秒）
+bun install --frozen-lockfile --registry https://registry.npmjs.org --network-concurrency 4
 ```
 
-实测 599 个包 **26.75 秒**装完，并生成 `bun.lock`。
+判成功只看最后一段的 `EXIT=0`；出现 `Failed to install N package(s)` 就换下一段。装完再跑一次 `--frozen-lockfile` 应该立刻返回：
 
-**结尾的斜杠必须带。** 实测少斜杠时 bun 会把最后一段路径吃掉：
+```
+Checked 1077 installs across 1228 packages (no changes) [913.00ms]
+```
+
+**结尾的斜杠必须带**（第 2 段）。实测少斜杠时 bun 会把最后一段路径吃掉：
 
 ```
 error: GET http://100.64.0.8:8081/repository/is-odd - 400
 error: is-odd@^3.0.1 failed to resolve
 ```
 
-**B. npmmirror（只在 Nexus 真的挂了时临时用）**
+**为什么不直接 `bun install`**：`bun.lock` 不在版本控制里，全新检出时 bun 每次都要按「当前最新版」重新解析——你今天能装、明天上游发了新版就又崩，而且每次崩在不同包上。第 1 段把版本钉死，后面所有段都只搬运，不再解析。
+
+**B. 没有 lock 时硬装的后果（正在发生的那次故障）**
 
 ```powershell
-bun install --registry https://registry.npmmirror.com --network-concurrency 16
+bun install --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 16
 ```
 
-镜像对新发布的包有延迟，会直接解析失败——实测 `@scalar/icons`：npmjs / Nexus 有 `0.7.12`，npmmirror 只到 `0.7.11`，于是：
-
 ```
-error: @scalar/icons@0.7.12 failed to resolve
+error: No version matching "1.86.1" found for specifier "@scalar/api-reference" (but package exists)
+error: No version matching "0.34.1" found for specifier "@scalar/types" (but package exists)
+error: No version matching "^1.69.9" found for specifier "@posthog/core" (but package exists)
 ```
 
-遇到 `failed to resolve` 先怀疑镜像落后，换回 Nexus，别加 `--force` 硬顶（`--force` 反而会去要最新版，更容易踩到镜像没同步的版本）。
+`but package exists` = Nexus 有这个包，只是它缓存的**版本列表**（packument）还没同步到最新；可奇怪的是精确版本端点当时是通的：
 
-**C. 官方源——这台机器上不要用**
+```powershell
+# 这个 200 并不代表解析能过
+curl.exe -s -o NUL -w "%{http_code}`n" http://100.64.0.8:8081/repository/npm-group/@scalar%2fapi-reference/1.86.1
+```
+
+Nexus 的缓存失效接口在本机不可用（`POST /service/rest/v1/repositories/npm/proxy/npm-proxy/invalidate-cache` → 404），所以**不要试图去刷新它**，直接按 A 走：用 npmjs 解析一次、Nexus 下载。
+
+**C. 孤立的 npmjs 直连——这台机器上不要当主力**
 
 ```powershell
 bun install --registry https://registry.npmjs.org/
 ```
 
-实测：8 条连接全落在 Cloudflare（104.16.x.x），吞吐 **0.07 MB/s**，你看到的 `Installing [1064/1076]` 就是这一段——最后十几个包每个都在龟速爬，看起来像卡死，其实是没死。
-
-**想先拿到 lock 再装**（避免每次重复解析）：
-
-```powershell
-bun install --lockfile-only --registry http://100.64.0.8:8081/repository/npm-group/
-bun install --registry http://100.64.0.8:8081/repository/npm-group/
-```
+实测：8 条连接全落在 Cloudflare（104.16.x.x），吞吐 **0.07 MB/s**，`Installing [1064/1076]` 就是这一段——最后十几个包每个都在龟速爬，看起来像卡死，其实是没死。它只适合在 A 的第 4 段补一两个小包。
 
 **看是哪个包卡住**（不下载，只解析，带完整 HTTP 日志）：
 
@@ -203,14 +225,17 @@ bun install --dry-run --verbose --registry http://100.64.0.8:8081/repository/npm
 - 解析完了、停在下载/`Installing [n/1076]`：tarball 侧慢 → 换 Nexus + 提并发。
 - 完全没输出、CPU 100%：残留状态空转 → 第 3、4 步。
 
-**第 3 步：换成 Nexus（90% 的情况到这一步就结束了）**
+**第 3 步：换成 lock + Nexus（90% 的情况到这一步就结束了）**
 
 ```powershell
 taskkill /F /IM bun.exe
-bun install --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 16
+bun install --lockfile-only --registry https://registry.npmjs.org/
+bun install --frozen-lockfile --registry http://100.64.0.8:8081/repository/npm-group/ --network-concurrency 16
 ```
 
-已下载过的包走缓存，不会重下。实测从零到装完 26.75 秒。
+已下载过的包走缓存，不会重下。实测从零到装完十几秒；剩下 404 的尾巴按 §一.1A 第 3、4 段补。
+
+**注意 `Installing [2/1076]` 这个数字**：有 lock 且 `--frozen-lockfile` 时它是「链接/解包已有缓存」，几秒就过；**没有 lock 时它是真下载**，1076 个包从头来，这就是你每次都要等十几分钟的原因。
 
 **第 4 步：换新缓存目录（怀疑缓存坏了）**
 
@@ -263,18 +288,22 @@ cacheDir = "D:\\bun-cache"
 
 ## 五、`bun.lock` 与 `--frozen-lockfile`
 
-本仓库 **`.gitignore` 忽略了 `bun.lock`**（`.gitignore:21`），但这个文件**已经在本机生成**（435 KB，1292 个 tarball 全部指向 `100.64.0.8`）。
+本仓库 **`.gitignore` 忽略了 `bun.lock`**（`.gitignore:21`，提交 `38e10ff37`），所以**它随时可能被 `git clean` / 重新检出吞掉**——本机已经丢过一次，丢了之后每次安装都退回「从零解析最新版」，也就是 §一.1B 那个故障。
 
-- **别删它。** 有它以后重复安装只要 74 ms（`bun install --dry-run` 实测），删了就得从零解析 1076 个包。
+现在这份 lock 的实况：**326,719 字节 / 1228 个包 / 1077 条安装记录**。
+
+- **别删它。** 有它以后重复安装只要 913 ms（`Checked 1077 installs across 1228 packages (no changes)`），删了就要重新解析。
+- **已备份到仓库外**：`D:\bun-lock-backup\VoiceStudio.bun.lock`。丢了就 `Copy-Item D:\bun-lock-backup\VoiceStudio.bun.lock .\bun.lock -Force`，不用重新解析。
+- **lock 里不写 URL**（bun 1.4.3 的文本格式只记 `name@version` + `sha512`），所以同一份 lock 三个源通用，不需要改地址——`--registry` 换哪个就从哪个下。
 - 它不进版本库，所以不会被提交；上游仓库 / CI 镜像里有自己的 lock。
-- `--frozen-lockfile` 是 CI 专用模式，只要 bun 认为要改 lock 就报错退出、一个包都不装：
+- **lock 存在后，本地也该加 `--frozen-lockfile`**（新版建议，取代旧版「本地别加」的说法）：不加的话 bun 一旦认为有更新就会重写 lock 并重新解析，等于把 §一.1B 的坑手动踩一遍。只有在**确实要升级依赖**时才去掉它。
+- 万一真看到：
 
 ```
 error: lockfile had changes, but lockfile is frozen
-note: try re-running without --frozen-lockfile and commit the updated lockfile
 ```
 
-本地**别加**这个参数。
+那是有 `package.json` 改动没同步进 lock，按 §一.1A 第 1 段重生成即可。
 
 **装完后「某个包在 `node_modules` 里找不到」不是坏**：bun 用隔离布局，真实包在 `node_modules/.bun/node_modules/<包名>`，`node_modules` 顶层只放符号链接。实测 `@scalar/icons` 就在那里，版本 0.7.12。
 
@@ -288,6 +317,14 @@ git diff --stat
 ```
 
 - `bun.lock` 已被忽略，**不会**出现在上面，也不需要提交。
+- **装完立刻备份 lock**（它被忽略，任何 `git clean -xfd` 都会把它一起删掉；本机已经丢过一次）：
+
+```powershell
+New-Item -ItemType Directory -Force D:\bun-lock-backup | Out-Null
+Copy-Item bun.lock D:\bun-lock-backup\VoiceStudio.bun.lock -Force
+```
+
+  真要 `git clean` 时用 `git clean -xfd -e bun.lock` 保住它。
 - `uv.lock` 是入库文件：只要换过 Python 索引，就会看到它被改写 → `git checkout -- uv.lock` 还原再继续。
 - `patches/` 补丁若报缺失，是仓库没拉全，不是安装问题。
 - 最快的健康检查（几秒，能验证 electron workspace 的依赖链是通的）：
@@ -303,7 +340,10 @@ bun run --cwd electron locale:check
 | 报错 | 原因 | 处理 |
 | --- | --- | --- |
 | 长时间停在 `Installing [1064/1076]` | 在直连 npmjs，Cloudflare 连接吞吐掉到 0.07 MB/s，没死只是在爬 | 杀掉换 Nexus，见第三节第 3 步 |
-| `error: <pkg>@<ver> failed to resolve`（例如 `@scalar/icons@0.7.12`） | 镜像落后：npmmirror 只到 `0.7.11`，npmjs/Nexus 有 `0.7.12` | 换回 Nexus，别用 `--force` |
+| `No version matching "1.86.1" found for specifier "@scalar/api-reference" (but package exists)` | Nexus 缓存的版本列表过期（包在、版本没登记）；精确版本端点照样 200，别被误导 | 按 §一.1A 用 npmjs 生成 lock 再 frozen 安装 |
+| `failed to download <pkg>@<ver>: 404 Not Found`（`http://100.64.0.8:8081/...`） | 该版本 Nexus 没同步（实测 22 个，全是 `@scalar/*`、`playwright`、`flatted` 这类新发布） | 换 `--registry https://registry.npmmirror.com` 再跑一次 frozen |
+| `failed to download electron-to-chromium@1.5.497: 404`（npmmirror） | npmmirror 比 Nexus 还缺这一个 | 最后一段用 `https://registry.npmjs.org`，只有 1 个包，几秒 |
+| `error: <pkg>@<ver> failed to resolve`（例如 `@scalar/icons@0.7.12`） | 镜像落后：npmmirror 只到 `0.7.11`，npmjs/Nexus 有 `0.7.12` | 换回 Nexus；别用 `--force`（它会去要最新版，更容易踩同步延迟） |
 | `error: GET .../repository/<pkg> - 400` | registry 地址结尾少了 `/`，bun 吃掉了最后一段路径 | 地址补斜杠 |
 | `node_modules/electron/install.js` 卡住 / 下载 0 KB | Electron 二进制走 GitHub | 设 `ELECTRON_MIRROR`，见一.2 |
 | `The lockfile at 'uv.lock' needs to be updated, but '--locked' was provided` | 换过 Python 索引，`uv.lock` 与索引不匹配 | 去掉 `--locked`，按一.3B 手动跑，跑完 `git checkout -- uv.lock` |
