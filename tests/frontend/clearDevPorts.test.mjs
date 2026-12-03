@@ -7,6 +7,7 @@ import {
   APP_BUNDLE_ID,
   belongsToCheckout,
   clearDevPortsWith,
+  inspectWindows,
   isUninspectableProcessError,
   parseSsListeners,
   parseWindowsListeners,
@@ -60,6 +61,14 @@ test("Windows discovery finds real IPv4 and IPv6 loopback listeners", {
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), [[process.pid], [process.pid]]);
+});
+
+test("Windows process inspection reads a live process identity", {
+  skip: process.platform !== "win32",
+}, () => {
+  // A mock of spawnSync cannot catch invalid syntax in the generated script.
+  const result = inspectWindows(process.pid);
+  assert.match(result?.identity ?? "", /^windows:\d{4}-\d{2}-\d{2}T.*Z$/);
 });
 
 test("parses only requested Linux listeners and deduplicates pids", () => {

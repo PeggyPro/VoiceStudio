@@ -188,7 +188,8 @@ function inspectMac(pid) {
   };
 }
 
-function inspectWindows(pid) {
+export function inspectWindows(pid) {
+  // Inserting `;` immediately after `@{` makes the hash literal invalid.
   const powershell = [
     `$item = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction SilentlyContinue`,
     // A process that exits between the port listing and this query leaves `$item`
@@ -202,7 +203,7 @@ function inspectWindows(pid) {
     "    CreationDate = $item.CreationDate.ToUniversalTime().ToString('o')",
     "  } | ConvertTo-Json -Compress",
     "}",
-  ].join("; ");
+  ].join("\n");
   const inspection = spawnSync(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-Command", powershell],
@@ -233,7 +234,7 @@ export function stopWindowsProcess(pid, force, identity, run = spawnSync) {
     "  Write-Output $termination.ReturnValue",
     "  exit 4",
     "}",
-  ].join("; ");
+  ].join("\n");
   const stopped = run(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-Command", powershell],
