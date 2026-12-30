@@ -495,7 +495,7 @@ Set-Location -LiteralPath 'C:\Users\fuhan\Documents\github\VoiceStudio'
 | 任务 | 方法与路径 | 关键参数或返回值 |
 | --- | --- | --- |
 | 检查服务 | `GET /health` | `status` 为 `ok` 说明服务已启动，模型还可能需要加载 |
-| 查实际引擎 | `GET /engines/tts`、`GET /engines/asr` | 看 `active` 和 `active_model`，分别对应合成和识别 |
+| 查实际引擎 | `GET /engines/tts`、`GET /engines/asr` | 两个接口分别查询合成和识别。`active` 是已选引擎，`active_model` 是可选的模型标识。IndexTTS 2.5 的 `active_model` 可以为空，此时右上角显示引擎名称 |
 | 列出已保存的档案 | `GET /profiles` | 每个对象的 `id`、`name`、`kind` |
 | 看某个档案 | `GET /profiles/{id}` | 查 `ref_text`、`language`、`audio_url` |
 | 听参考样音 | `GET /profiles/{id}/audio` | 返回参考音频或锁定的样音 |

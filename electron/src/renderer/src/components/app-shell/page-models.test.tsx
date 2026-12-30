@@ -103,6 +103,24 @@ it('links compact selected TTS identity to settings and exposes the full repo in
   expect(mock.api).not.toHaveBeenCalled();
 });
 
+it('shows the selected engine name when no separate model is reported', async () => {
+  const { client } = mount(['tts']);
+  const name = 'IndexTTS 2.5 (multilingual emotion-controlled cloning)';
+  client.setQueryData(['engines'], {
+    tts: {
+      active: 'indextts2',
+      active_model: null,
+      backends: [{ id: 'indextts2', display_name: name, available: true }],
+    },
+  });
+  await screen.findByText('IndexTTS 2.5');
+  const card = screen.getByRole('link');
+  expect(card).toHaveAttribute('data-model-state', 'selected');
+  expect(card.getAttribute('title')).toContain(name);
+  expect(card.getAttribute('title')).not.toContain('pageModels.unknownModel');
+  expect(mock.api).not.toHaveBeenCalled();
+});
+
 it('uses shared runtime inventory updates without starting page-level polling', async () => {
   const { client } = mount(['tts']);
   client.setQueryData(['loaded-models'], {

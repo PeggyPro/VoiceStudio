@@ -65,7 +65,7 @@ export function enginePageModel(
         );
   return {
     model,
-    label: catalogue.find((entry) => entry.repo_id === model)?.label,
+    label: model ? catalogue.find((entry) => entry.repo_id === model)?.label : engine?.display_name,
     engine: engine?.display_name || selection?.active || undefined,
     loaded: matchingResident,
     available: Boolean(engine?.available),

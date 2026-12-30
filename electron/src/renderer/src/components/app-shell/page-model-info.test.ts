@@ -71,6 +71,7 @@ it('keeps explicit selection and rejects stale model variants resident in the sa
     { id: 'active-engine:cosyvoice', checkpoint: 'custom/old', engine_id: 'cosyvoice' },
   ]);
   expect(identity).toMatchObject({ model: 'custom/new', loaded: false });
+  expect(compactPageModelName(identity)).toBe('new');
 });
 
 it('never confuses the dictation cache with the accurate ASR model', () => {
