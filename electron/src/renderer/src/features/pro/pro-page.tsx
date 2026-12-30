@@ -2,6 +2,7 @@ import { useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   BriefcaseBusinessIcon,
   CheckIcon,
+  GemIcon,
   GitCompareArrowsIcon,
   ListChecksIcon,
   PackageCheckIcon,
@@ -10,6 +11,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { WorkspaceHeader } from '@/components/app-shell/workspace-header';
 import { ExternalLink } from '@/components/external-link';
+import { PRO_ACTIVE } from './pro-state';
 import './pro-page.css';
 
 const planUrl = (plan: string, quantity: number) =>
@@ -95,96 +97,109 @@ export function ProPage() {
       </WorkspaceHeader>
       <div className="pro-page-scroll">
         <main className="pro-page-content">
-          <section className="pro-pricing" id="pro-compare" aria-labelledby="pro-pricing-title">
-            <div className="pro-section-head">
-              <h2 id="pro-pricing-title">{t('proPage.hero_title')}</h2>
-              <p>{t('proPage.hero_body')}</p>
-            </div>
-            <div className="pro-plans">
-              {plans.map((plan) => {
-                const quantity = plan.id === 'enterprise' ? 1 : quantities[plan.id];
-                return (
-                  <article
-                    key={plan.id}
-                    className={`pro-plan${plan.id === 'yearly' ? ' pro-plan--featured' : ''}${plan.id === 'enterprise' ? ' pro-plan--enterprise' : ''}`}
-                  >
-                    <div className="pro-plan-top">
-                      <h3>{t(`proPage.plan_${plan.id}`)}</h3>
-                      {plan.id === 'yearly' && (
-                        <span className="pro-plan-badge">{t('proPage.best_value')}</span>
-                      )}
-                    </div>
-                    <div className="pro-plan-price">
-                      <strong>
-                        {plan.id === 'enterprise'
-                          ? t('proPage.enterprise_price')
-                          : t('proPage.usd_price', { amount: plan.unitPrice })}
-                      </strong>
-                      <span>{t(`proPage.${plan.period}`)}</span>
-                    </div>
-                    <p>{t(`proPage.${plan.detail}`)}</p>
-                    {plan.id !== 'enterprise' && (
-                      <div className="pro-seat-picker">
-                        <div>
-                          <span>{t('proPage.users')}</span>
-                          <strong aria-live="polite">{quantity}</strong>
-                        </div>
-                        <div className="pro-seat-controls">
-                          <button
-                            type="button"
-                            onClick={() => changeQuantity(plan.id, -1)}
-                            disabled={quantity === 1}
-                            aria-label={t('proPage.decrease_users')}
-                          >
-                            −
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => changeQuantity(plan.id, 1)}
-                            disabled={quantity === 99}
-                            aria-label={t('proPage.increase_users')}
-                          >
-                            +
-                          </button>
-                        </div>
-                        <div className="pro-seat-total">
-                          <span>{t('proPage.total')}</span>
-                          <strong>
-                            {t('proPage.usd_price', { amount: plan.unitPrice * quantity })}
-                          </strong>
-                        </div>
+          {PRO_ACTIVE ? (
+            <section className="pro-pricing" aria-labelledby="pro-pricing-title">
+              <div className="pro-section-head pro-active" role="status">
+                <span className="pro-active-badge">
+                  <GemIcon aria-hidden="true" />
+                  {t('proPage.title')}
+                </span>
+                <h2 id="pro-pricing-title">{t('proPage.active_title')}</h2>
+                <p>{t('proPage.active_body')}</p>
+              </div>
+            </section>
+          ) : (
+            <section className="pro-pricing" id="pro-compare" aria-labelledby="pro-pricing-title">
+              <div className="pro-section-head">
+                <h2 id="pro-pricing-title">{t('proPage.hero_title')}</h2>
+                <p>{t('proPage.hero_body')}</p>
+              </div>
+              <div className="pro-plans">
+                {plans.map((plan) => {
+                  const quantity = plan.id === 'enterprise' ? 1 : quantities[plan.id];
+                  return (
+                    <article
+                      key={plan.id}
+                      className={`pro-plan${plan.id === 'yearly' ? ' pro-plan--featured' : ''}${plan.id === 'enterprise' ? ' pro-plan--enterprise' : ''}`}
+                    >
+                      <div className="pro-plan-top">
+                        <h3>{t(`proPage.plan_${plan.id}`)}</h3>
+                        {plan.id === 'yearly' && (
+                          <span className="pro-plan-badge">{t('proPage.best_value')}</span>
+                        )}
                       </div>
-                    )}
-                    <ul className="pro-plan-features">
-                      {(plan.id === 'enterprise'
-                        ? enterpriseFeatures
-                        : plan.id === 'lifetime'
-                          ? lifetimeFeatures
-                          : planFeatures
-                      ).map((feature) => (
-                        <li key={feature}>
-                          <CheckIcon aria-hidden="true" />
-                          <span>{t(`proPage.${feature}`)}</span>
-                        </li>
-                      ))}
-                    </ul>
-                    <div className="pro-plan-end pro-plan-buy">
-                      {plan.id === 'enterprise' ? (
-                        <ExternalLink href={ENTERPRISE_URL} showIcon={false}>
-                          {t('proPage.contact_enterprise')}
-                        </ExternalLink>
-                      ) : (
-                        <ExternalLink href={planUrl(plan.id, quantity)} showIcon={false}>
-                          {t(`proPage.choose_${plan.id}`)}
-                        </ExternalLink>
+                      <div className="pro-plan-price">
+                        <strong>
+                          {plan.id === 'enterprise'
+                            ? t('proPage.enterprise_price')
+                            : t('proPage.usd_price', { amount: plan.unitPrice })}
+                        </strong>
+                        <span>{t(`proPage.${plan.period}`)}</span>
+                      </div>
+                      <p>{t(`proPage.${plan.detail}`)}</p>
+                      {plan.id !== 'enterprise' && (
+                        <div className="pro-seat-picker">
+                          <div>
+                            <span>{t('proPage.users')}</span>
+                            <strong aria-live="polite">{quantity}</strong>
+                          </div>
+                          <div className="pro-seat-controls">
+                            <button
+                              type="button"
+                              onClick={() => changeQuantity(plan.id, -1)}
+                              disabled={quantity === 1}
+                              aria-label={t('proPage.decrease_users')}
+                            >
+                              −
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => changeQuantity(plan.id, 1)}
+                              disabled={quantity === 99}
+                              aria-label={t('proPage.increase_users')}
+                            >
+                              +
+                            </button>
+                          </div>
+                          <div className="pro-seat-total">
+                            <span>{t('proPage.total')}</span>
+                            <strong>
+                              {t('proPage.usd_price', { amount: plan.unitPrice * quantity })}
+                            </strong>
+                          </div>
+                        </div>
                       )}
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-            <p className="pro-billing-note">{t('proPage.billing_note')}</p>
-          </section>
+                      <ul className="pro-plan-features">
+                        {(plan.id === 'enterprise'
+                          ? enterpriseFeatures
+                          : plan.id === 'lifetime'
+                            ? lifetimeFeatures
+                            : planFeatures
+                        ).map((feature) => (
+                          <li key={feature}>
+                            <CheckIcon aria-hidden="true" />
+                            <span>{t(`proPage.${feature}`)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="pro-plan-end pro-plan-buy">
+                        {plan.id === 'enterprise' ? (
+                          <ExternalLink href={ENTERPRISE_URL} showIcon={false}>
+                            {t('proPage.contact_enterprise')}
+                          </ExternalLink>
+                        ) : (
+                          <ExternalLink href={planUrl(plan.id, quantity)} showIcon={false}>
+                            {t(`proPage.choose_${plan.id}`)}
+                          </ExternalLink>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+              <p className="pro-billing-note">{t('proPage.billing_note')}</p>
+            </section>
+          )}
           <section className="pro-features" aria-labelledby="pro-features-title">
             <div className="pro-section-head">
               <h2 id="pro-features-title">{t('proPage.features_heading')}</h2>

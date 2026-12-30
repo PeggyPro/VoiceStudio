@@ -22,6 +22,7 @@ vi.mock('@/components/external-link', () => ({
     <a href={href}>{children}</a>
   ),
 }));
+vi.mock('./pro-state', () => ({ PRO_ACTIVE: false }));
 
 import { ProPage } from './pro-page';
 

@@ -21,6 +21,9 @@
 .support-shortcut svg {
   color: var(--primary);
 }
+.support-shortcut[data-pro-active='true']:not(:hover):not(:focus-visible) {
+  color: var(--primary);
+}
 .github-star-label {
   display: inline-flex;
   align-items: center;
