@@ -117,6 +117,7 @@ bun install --frozen-lockfile --registry https://registry.npmmirror.com/ --cache
 curl.exe --noproxy '*' --silent --show-error --max-time 5 -w '\nHTTP %{http_code}\n' http://127.0.0.1:3900/health
 ```
 
+******-------------------------------------------------------------------******
 **终端 1：启动后端，保持窗口打开。**
 
 ```powershell
@@ -136,6 +137,8 @@ $env:OMNIVOICE_PORT = '3900'
 $env:OMNIVOICE_UI_PORT = '3901'
 bun run dev:frontend
 ```
+
+******-------------------------------------------------------------------******
 
 保持终端打开，访问 <http://localhost:3901/>。可在空闲终端验证前端代理，预期返回 `HTTP 200`：
 
